@@ -20,6 +20,8 @@ namespace win {
 struct LockCheckReport;
 }
 
+class WinFramelessFilter;
+
 class QtLinkBackend : public QObject {
     Q_OBJECT
 
@@ -28,6 +30,7 @@ class QtLinkBackend : public QObject {
     Q_PROPERTY(int activeTab READ activeTab WRITE setActiveTab NOTIFY activeTabChanged)
     Q_PROPERTY(bool isAdmin READ isAdmin NOTIFY privilegesChanged)
     Q_PROPERTY(bool isDevMode READ isDevMode NOTIFY privilegesChanged)
+    Q_PROPERTY(bool windowMaximized READ windowMaximized NOTIFY windowMaximizedChanged)
 
     // Create & Move Page
     Q_PROPERTY(int operationMode READ operationMode WRITE setOperationMode NOTIFY createStateChanged)
@@ -82,6 +85,7 @@ public:
     int activeTab() const { return state_.activeTab; }
     bool isAdmin() const { return state_.isAdmin; }
     bool isDevMode() const { return state_.isDevMode; }
+    bool windowMaximized() const;
 
     int operationMode() const { return static_cast<int>(state_.operationMode); }
     int linkType() const { return static_cast<int>(state_.linkType); }
@@ -179,10 +183,15 @@ public:
     Q_INVOKABLE void dismissLockDialog();
     Q_INVOKABLE void cancelMoveAction();
 
+    Q_INVOKABLE void minimizeWindow();
+    Q_INVOKABLE void toggleMaximizeWindow();
+    Q_INVOKABLE void closeWindow();
+
 signals:
     void darkModeChanged();
     void activeTabChanged();
     void privilegesChanged();
+    void windowMaximizedChanged();
     void createStateChanged();
     void createBusyChanged();
     void validationChanged();
@@ -209,6 +218,7 @@ private:
     void promptMoveConfirm();
 
     QWindow* mainWindow_ = nullptr;
+    std::unique_ptr<WinFramelessFilter> framelessFilter_;
     AppState state_;
     ValidationResult cachedValidation_;
     QString commandPreview_;

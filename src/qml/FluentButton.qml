@@ -24,9 +24,9 @@ Rectangle {
     readonly property bool pressed: ma.pressed && interactive
 
     opacity: interactive ? 1.0 : 0.48
-    scale: pressed ? 0.972 : (hovered ? 1.015 : 1.0)
-    Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
-    Behavior on opacity { NumberAnimation { duration: 150 } }
+    scale: pressed ? 0.975 : 1.0
+    Behavior on scale { NumberAnimation { duration: 95; easing.type: Easing.OutQuad } }
+    Behavior on opacity { NumberAnimation { duration: 140 } }
 
     color: {
         if (primary) {

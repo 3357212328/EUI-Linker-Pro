@@ -7,6 +7,11 @@
 #include <QWindow>
 
 int main(int argc, char* argv[]) {
+    // Avoid DXGI FLIP_DISCARD + frame latency waitable stall during window dragging on Win11 / hybrid GPUs.
+    if (!qEnvironmentVariableIsSet("QT_D3D_NO_FLIP")) {
+        qputenv("QT_D3D_NO_FLIP", "1");
+    }
+
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
 

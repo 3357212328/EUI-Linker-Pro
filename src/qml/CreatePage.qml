@@ -100,8 +100,8 @@ FluentScrollView {
                         Layout.preferredWidth: 100
                         Layout.preferredHeight: 68
 
-                        scale: cardMa.pressed ? 0.985 : (hovered ? 1.008 : 1.0)
-                        Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
+                        scale: cardMa.pressed ? 0.985 : 1.0
+                        Behavior on scale { NumberAnimation { duration: 95; easing.type: Easing.OutQuad } }
 
                         FluentCard {
                             anchors.fill: parent

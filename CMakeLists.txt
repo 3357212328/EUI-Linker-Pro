@@ -39,6 +39,8 @@ qt_add_executable(fluent_linker WIN32
     src/main.cpp
     src/qt_backend.cpp
     src/qt_backend.h
+    src/win_frameless.cpp
+    src/win_frameless.h
     src/lock_detector.cpp
     src/lock_detector.h
     src/fast_mover.cpp

@@ -1,5 +1,6 @@
 #include "qt_backend.h"
 #include "lock_detector.h"
+#include "win_frameless.h"
 #include "win_linker.h"
 
 #include <QCoreApplication>
@@ -64,11 +65,50 @@ QtLinkBackend::~QtLinkBackend() {
     if (moveCancel_) {
         moveCancel_->store(true, std::memory_order_relaxed);
     }
+    if (framelessFilter_) {
+        framelessFilter_->detach();
+    }
 }
 
 void QtLinkBackend::attachWindow(QWindow* window) {
     mainWindow_ = window;
+    if (mainWindow_) {
+        framelessFilter_ = std::make_unique<WinFramelessFilter>(40, 138);
+        framelessFilter_->attach(mainWindow_);
+        QObject::connect(mainWindow_, &QWindow::windowStateChanged,
+                         this, [this](Qt::WindowState) {
+            emit windowMaximizedChanged();
+        });
+        emit windowMaximizedChanged();
+    }
     applyWindowTitlebarTheme();
+}
+
+bool QtLinkBackend::windowMaximized() const {
+    return mainWindow_ && (mainWindow_->windowStates() & Qt::WindowMaximized);
+}
+
+void QtLinkBackend::minimizeWindow() {
+    if (mainWindow_) {
+        mainWindow_->showMinimized();
+    }
+}
+
+void QtLinkBackend::toggleMaximizeWindow() {
+    if (!mainWindow_) {
+        return;
+    }
+    if (windowMaximized()) {
+        mainWindow_->showNormal();
+    } else {
+        mainWindow_->showMaximized();
+    }
+}
+
+void QtLinkBackend::closeWindow() {
+    if (mainWindow_) {
+        mainWindow_->close();
+    }
 }
 
 void QtLinkBackend::applyWindowTitlebarTheme() {

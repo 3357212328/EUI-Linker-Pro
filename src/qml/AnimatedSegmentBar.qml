@@ -35,8 +35,8 @@ Rectangle {
         border.width: 1
         border.color: theme.accentBorder
 
-        Behavior on x { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
-        Behavior on width { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        Behavior on x { NumberAnimation { duration: 220; easing.type: Easing.OutQuint } }
+        Behavior on width { NumberAnimation { duration: 220; easing.type: Easing.OutQuint } }
         Behavior on color { ColorAnimation { duration: 180 } }
         Behavior on border.color { ColorAnimation { duration: 180 } }
     }
