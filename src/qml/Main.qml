@@ -30,7 +30,9 @@ Window {
     Shortcut {
         sequence: "Escape"
         onActivated: {
-            if (confirmDialog.openState) {
+            if (win.appBackend.lockDialogVisible) {
+                win.appBackend.dismissLockDialog()
+            } else if (confirmDialog.openState) {
                 confirmDialog.openState = false
                 backend.confirmCanceled()
             } else if (toastBox.visibleState) {
@@ -128,11 +130,12 @@ Window {
                     color: appTheme.border
                 }
 
-                // Navigation Rail with Spring Sliding Indicator
+                // Navigation Rail with Smooth Sliding Active & Hover Capsules
                 Item {
                     id: navContainer
                     Layout.fillWidth: true
                     Layout.preferredHeight: 4 * 46
+                    property int hoveredTab: -1
 
                     readonly property var navItems: [
                         { label: "创建链接", sub: "符号 / 联接 / 搬家", icon: appTheme.icAddLink },
@@ -141,8 +144,28 @@ Window {
                         { label: "权限与指南", sub: "环境检查与对照", icon: appTheme.icShield }
                     ]
 
+                    // Sliding Hover Capsule (fixed RGB tint + opacity, avoids transparent->black flash)
+                    Rectangle {
+                        id: hoverPill
+                        x: 0
+                        y: (navContainer.hoveredTab >= 0 ? navContainer.hoveredTab : 0) * 46
+                        width: navContainer.width
+                        height: 42
+                        radius: 9
+                        color: appTheme.dark ? "#1affffff" : "#120f172a"
+                        opacity: (navContainer.hoveredTab >= 0 && navContainer.hoveredTab !== backend.activeTab) ? 1.0 : 0.0
+
+                        Behavior on y {
+                            NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
+                        }
+                        Behavior on opacity {
+                            NumberAnimation { duration: 120; easing.type: Easing.OutQuad }
+                        }
+                    }
+
                     // Sliding Active Background Capsule
                     Rectangle {
+                        id: activePill
                         x: 0
                         y: backend.activeTab * 46
                         width: navContainer.width
@@ -153,10 +176,9 @@ Window {
                         border.color: appTheme.accentBorder
 
                         Behavior on y {
-                            SpringAnimation {
-                                spring: 5.5
-                                damping: 0.34
-                                epsilon: 0.25
+                            NumberAnimation {
+                                duration: 200
+                                easing.type: Easing.OutCubic
                             }
                         }
                         Behavior on color { ColorAnimation { duration: 180 } }
@@ -180,18 +202,15 @@ Window {
                         Repeater {
                             model: navContainer.navItems
 
-                            Rectangle {
+                            Item {
                                 id: navRow
                                 required property int index
                                 required property var modelData
                                 readonly property bool isActive: backend.activeTab === index
-                                readonly property bool hovered: navMa.containsMouse
+                                readonly property bool hovered: navContainer.hoveredTab === index
 
                                 width: navContainer.width
                                 height: 42
-                                radius: 9
-                                color: !isActive && hovered ? appTheme.bgCardHover : "transparent"
-                                Behavior on color { ColorAnimation { duration: 140 } }
 
                                 RowLayout {
                                     anchors.fill: parent
@@ -218,7 +237,7 @@ Window {
                                             color: navRow.isActive ? appTheme.accent
                                                  : navRow.hovered ? appTheme.textPrimary
                                                  : appTheme.textSecondary
-                                            Behavior on color { ColorAnimation { duration: 150 } }
+                                            Behavior on color { ColorAnimation { duration: 150; easing.type: Easing.OutQuad } }
                                         }
                                         Text {
                                             text: modelData.sub
@@ -255,6 +274,12 @@ Window {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
+                                    onEntered: navContainer.hoveredTab = index
+                                    onExited: {
+                                        if (navContainer.hoveredTab === index) {
+                                            navContainer.hoveredTab = -1
+                                        }
+                                    }
                                     onClicked: backend.activeTab = index
                                 }
                             }
@@ -549,6 +574,14 @@ Window {
                 }
             }
         }
+    }
+
+    // ================= LOCKED FILES / RUNNING PROCESSES DIALOG =================
+    LockWarningDialog {
+        anchors.fill: parent
+        z: 95
+        theme: appTheme
+        backend: win.appBackend
     }
 
     // ================= FLOATING ANIMATED TOAST =================

@@ -1,4 +1,5 @@
 #include "qt_backend.h"
+#include "lock_detector.h"
 #include "win_linker.h"
 
 #include <QCoreApplication>
@@ -59,6 +60,9 @@ QtLinkBackend::~QtLinkBackend() {
     alive_->store(false, std::memory_order_relaxed);
     if (scanCancel_) {
         scanCancel_->store(true, std::memory_order_relaxed);
+    }
+    if (moveCancel_) {
+        moveCancel_->store(true, std::memory_order_relaxed);
     }
 }
 
@@ -215,7 +219,7 @@ void QtLinkBackend::refreshValidation() {
     if (state_.operationMode == OperationMode::MoveAndLink) {
         const std::string src = state_.linkPath.empty() ? "<原目录>" : win::CleanPathInput(state_.linkPath);
         const std::string dst = state_.targetPath.empty() ? "<目标目录>" : win::CleanPathInput(state_.targetPath);
-        preview = "1) robocopy \"" + src + "\" \"" + dst + "\" /E /COPYALL /MOVE  &&  2) " + preview;
+        preview = "1) [高速多线程搬家] \"" + src + "\" -> \"" + dst + "\"  &&  2) " + preview;
     }
     commandPreview_ = QString::fromStdString(preview);
     emit validationChanged();
@@ -353,21 +357,191 @@ void QtLinkBackend::executeCreateAction() {
                             QString::fromStdString(cachedValidation_.message), 2);
         return;
     }
+    if (createBusy_ || lockChecking_) {
+        return;
+    }
     if (state_.operationMode == OperationMode::MoveAndLink) {
-        const std::string src = win::CleanPathInput(state_.linkPath);
-        const std::string dst = win::CleanPathInput(state_.targetPath);
-        state_.confirmAction = ConfirmAction::MoveAndLink;
-        const std::string msg =
-            "即将把原文件夹完整迁移到目标盘：\n" + src +
-            "\n\n迁移至：\n" + dst +
-            "\n\n完成后会在原位置创建 " + linkTypeDisplayName(state_.linkType) +
-            " 保持兼容。请确认无其他程序正在占用该目录。";
-        emit confirmRequested(QStringLiteral("确认执行安全搬家并建链"),
-                              QString::fromStdString(msg),
-                              QStringLiteral("确认迁移并建链"));
+        startPreMoveLockCheck(true);
         return;
     }
     launchCreateWorker();
+}
+
+void QtLinkBackend::promptMoveConfirm() {
+    const std::string src = win::CleanPathInput(state_.linkPath);
+    const std::string dst = win::CleanPathInput(state_.targetPath);
+    state_.confirmAction = ConfirmAction::MoveAndLink;
+    const std::string msg =
+        "未检测到文件占用或运行中程序。即将使用多线程高速搬家引擎将原数据迁移至目标盘：\n" + src +
+        "\n\n迁移至：\n" + dst +
+        "\n\n完成后会在原位置创建 " + linkTypeDisplayName(state_.linkType) +
+        " 保持兼容（若跨盘迁移失败或中途取消，会自动回滚并保留原数据）。";
+    emit confirmRequested(QStringLiteral("确认执行高速搬家并建链"),
+                          QString::fromStdString(msg),
+                          QStringLiteral("确认迁移并建链"));
+}
+
+void QtLinkBackend::startPreMoveLockCheck(bool openConfirmIfClear) {
+    if (lockChecking_) {
+        return;
+    }
+    lockChecking_ = true;
+    emit lockStateChanged();
+
+    const std::wstring targetW = win::Utf8ToWide(win::CleanPathInput(state_.linkPath));
+    auto alive = alive_;
+    std::thread([this, alive, targetW, openConfirmIfClear]() {
+        win::LockCheckReport report = win::CheckPathLocks(targetW);
+        QMetaObject::invokeMethod(this, [this, alive, openConfirmIfClear, rep = std::move(report)]() {
+            if (!alive->load(std::memory_order_relaxed)) {
+                return;
+            }
+            lockChecking_ = false;
+            applyLockCheckReport(rep, openConfirmIfClear);
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
+void QtLinkBackend::applyLockCheckReport(const win::LockCheckReport& report, bool openConfirmIfClear) {
+    QVariantList procList;
+    bool anyTerminable = false;
+    for (const auto& p : report.processes) {
+        QVariantMap m;
+        m.insert(QStringLiteral("pid"), static_cast<int>(p.pid));
+        m.insert(QStringLiteral("name"), QString::fromStdString(p.name));
+        m.insert(QStringLiteral("exePath"), QString::fromStdString(p.exePath));
+        m.insert(QStringLiteral("reason"), QString::fromStdString(p.reason));
+        m.insert(QStringLiteral("isCritical"), p.isCritical);
+        m.insert(QStringLiteral("isExplorer"), p.isExplorer);
+        m.insert(QStringLiteral("canTerminate"), p.canTerminate);
+        m.insert(QStringLiteral("lockedFileCount"), static_cast<int>(p.lockedFiles.size()));
+        QStringList pFiles;
+        for (const auto& f : p.lockedFiles) {
+            pFiles.push_back(QString::fromStdString(f));
+        }
+        m.insert(QStringLiteral("lockedFiles"), pFiles);
+        if (p.canTerminate) {
+            anyTerminable = true;
+        }
+        procList.push_back(m);
+    }
+
+    QStringList fileList;
+    fileList.reserve(static_cast<int>(report.lockedFiles.size()));
+    for (const auto& f : report.lockedFiles) {
+        fileList.push_back(QString::fromStdString(f));
+    }
+
+    lockingProcesses_ = procList;
+    lockedFiles_ = fileList;
+    hasTerminableProcesses_ = anyTerminable;
+    lockSummary_ = QString::fromStdString(report.summary);
+
+    if (report.hasLocks) {
+        lockDialogVisible_ = true;
+        emit lockStateChanged();
+    } else {
+        const bool wasOpen = lockDialogVisible_;
+        lockDialogVisible_ = false;
+        emit lockStateChanged();
+        if (wasOpen) {
+            emit toastRequested(QStringLiteral("占用已解除"),
+                                QStringLiteral("未检测到剩余占用，可以开始高速搬家。"), 1);
+        }
+        if (openConfirmIfClear) {
+            promptMoveConfirm();
+        }
+    }
+}
+
+void QtLinkBackend::recheckLocks() {
+    startPreMoveLockCheck(true);
+}
+
+void QtLinkBackend::terminateSingleProcess(int pid) {
+    if (lockChecking_ || pid <= 4) {
+        return;
+    }
+    lockChecking_ = true;
+    emit lockStateChanged();
+
+    const std::wstring targetW = win::Utf8ToWide(win::CleanPathInput(state_.linkPath));
+    std::vector<unsigned long> pids{static_cast<unsigned long>(pid)};
+    auto alive = alive_;
+    std::thread([this, alive, targetW, pids = std::move(pids)]() {
+        win::TerminateResult termRes = win::TerminateLockingProcesses(pids);
+        Sleep(300);
+        win::LockCheckReport report = win::CheckPathLocks(targetW);
+        QMetaObject::invokeMethod(this, [this, alive, termRes = std::move(termRes), rep = std::move(report)]() {
+            if (!alive->load(std::memory_order_relaxed)) {
+                return;
+            }
+            lockChecking_ = false;
+            emit toastRequested(
+                termRes.failedCount == 0 ? QStringLiteral("进程操作完成") : QStringLiteral("部分进程未能终止"),
+                QString::fromStdString(termRes.detail),
+                termRes.failedCount == 0 ? 1 : 2);
+            applyLockCheckReport(rep, true);
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
+void QtLinkBackend::terminateAllLockingProcesses() {
+    if (lockChecking_) {
+        return;
+    }
+    std::vector<unsigned long> pids;
+    for (const QVariant& item : lockingProcesses_) {
+        const QVariantMap m = item.toMap();
+        if (m.value(QStringLiteral("canTerminate")).toBool()) {
+            const int pid = m.value(QStringLiteral("pid")).toInt();
+            if (pid > 4) {
+                pids.push_back(static_cast<unsigned long>(pid));
+            }
+        }
+    }
+    if (pids.empty()) {
+        emit toastRequested(QStringLiteral("无可自动终止的用户进程"),
+                            QStringLiteral("请手动关闭提示中的资源管理器窗口或系统进程后点击“重新检测”。"), 2);
+        return;
+    }
+
+    lockChecking_ = true;
+    emit lockStateChanged();
+
+    const std::wstring targetW = win::Utf8ToWide(win::CleanPathInput(state_.linkPath));
+    auto alive = alive_;
+    std::thread([this, alive, targetW, pids = std::move(pids)]() {
+        win::TerminateResult termRes = win::TerminateLockingProcesses(pids);
+        Sleep(350);
+        win::LockCheckReport report = win::CheckPathLocks(targetW);
+        QMetaObject::invokeMethod(this, [this, alive, termRes = std::move(termRes), rep = std::move(report)]() {
+            if (!alive->load(std::memory_order_relaxed)) {
+                return;
+            }
+            lockChecking_ = false;
+            emit toastRequested(
+                termRes.failedCount == 0 ? QStringLiteral("一键终止完成") : QStringLiteral("一键终止部分失败"),
+                QString::fromStdString(termRes.detail),
+                termRes.failedCount == 0 ? 1 : 2);
+            applyLockCheckReport(rep, true);
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
+void QtLinkBackend::dismissLockDialog() {
+    if (lockDialogVisible_) {
+        lockDialogVisible_ = false;
+        emit lockStateChanged();
+    }
+}
+
+void QtLinkBackend::cancelMoveAction() {
+    if (moveCancel_) {
+        moveCancel_->store(true, std::memory_order_relaxed);
+        moveStatusText_ = QStringLiteral("正在取消搬家并回滚目标残留...");
+        emit moveProgressChanged();
+    }
 }
 
 void QtLinkBackend::launchCreateWorker() {
@@ -383,18 +557,61 @@ void QtLinkBackend::launchCreateWorker() {
     const std::string targetPath = state_.targetPath;
     const bool autoParent = state_.autoCreateParent;
 
+    std::shared_ptr<std::atomic_bool> cancelToken;
+    if (mode == OperationMode::MoveAndLink) {
+        cancelToken = std::make_shared<std::atomic_bool>(false);
+        moveCancel_ = cancelToken;
+        moveInProgress_ = true;
+        moveProgress_ = 0.0;
+        moveStatusText_ = QStringLiteral("正在分析目录结构并准备多线程搬家...");
+        emit moveProgressChanged();
+    }
+
     state_.consoleOutput =
         (mode == OperationMode::MoveAndLink
-            ? "正在迁移数据并建立链接...\nrobocopy \"" + win::CleanPathInput(linkPath) +
+            ? "[高速搬家引擎] \"" + win::CleanPathInput(linkPath) +
               "\" -> \"" + win::CleanPathInput(targetPath) + "\"\n"
             : "") +
         win::BuildMklinkCommand(type, linkPath, targetPath) + "\n\n正在等待 Windows 完成操作...";
     emit consoleOutputChanged();
 
     auto alive = alive_;
-    std::thread([this, alive, mode, type, linkPath, targetPath, autoParent]() {
+    std::thread([this, alive, mode, type, linkPath, targetPath, autoParent, cancelToken]() {
+        win::MoveProgressCallback progressCb;
+        if (mode == OperationMode::MoveAndLink) {
+            progressCb = [this, alive](const win::MoveProgress& mp) {
+                QMetaObject::invokeMethod(this, [this, alive, mp]() {
+                    if (!alive->load(std::memory_order_relaxed) || !moveInProgress_) {
+                        return;
+                    }
+                    double ratio = 0.0;
+                    if (mp.totalBytes > 0) {
+                        ratio = static_cast<double>(mp.copiedBytes) / static_cast<double>(mp.totalBytes);
+                    } else if (mp.totalFiles > 0) {
+                        ratio = static_cast<double>(mp.copiedFiles) / static_cast<double>(mp.totalFiles);
+                    }
+                    moveProgress_ = std::clamp(ratio, 0.0, 1.0);
+                    if (mp.totalFiles > 0) {
+                        const double copiedMB = static_cast<double>(mp.copiedBytes) / (1024.0 * 1024.0);
+                        const double totalMB = static_cast<double>(mp.totalBytes) / (1024.0 * 1024.0);
+                        moveStatusText_ = QStringLiteral("%1 · %2/%3 文件 · %4 / %5 MB · %6 MB/s%7")
+                            .arg(QString::fromStdString(mp.phaseText))
+                            .arg(mp.copiedFiles)
+                            .arg(mp.totalFiles)
+                            .arg(copiedMB, 0, 'f', 1)
+                            .arg(totalMB, 0, 'f', 1)
+                            .arg(mp.speedMBps, 0, 'f', 1)
+                            .arg(mp.currentFile.empty() ? QString() : QStringLiteral(" · ") + QString::fromStdString(mp.currentFile));
+                    } else {
+                        moveStatusText_ = QString::fromStdString(mp.phaseText);
+                    }
+                    emit moveProgressChanged();
+                }, Qt::QueuedConnection);
+            };
+        }
+
         CommandRunResult result = (mode == OperationMode::MoveAndLink)
-            ? win::ExecuteMoveAndLinkSync(type, linkPath, targetPath, autoParent)
+            ? win::ExecuteMoveAndLinkSync(type, linkPath, targetPath, autoParent, cancelToken, progressCb)
             : win::ExecuteMklinkSync(type, linkPath, targetPath, autoParent);
 
         QMetaObject::invokeMethod(this, [this, alive, mode, res = std::move(result)]() mutable {
@@ -403,6 +620,14 @@ void QtLinkBackend::launchCreateWorker() {
             }
             createBusy_ = false;
             emit createBusyChanged();
+
+            if (moveInProgress_) {
+                moveInProgress_ = false;
+                moveProgress_ = res.success ? 1.0 : 0.0;
+                moveStatusText_.clear();
+                moveCancel_.reset();
+                emit moveProgressChanged();
+            }
 
             state_.consoleOutput = "$ " + res.commandDisplay + "\n\n" +
                 (res.output.empty() ? "(无控制台输出)" : res.output);

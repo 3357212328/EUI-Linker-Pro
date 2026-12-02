@@ -1,6 +1,7 @@
 #pragma once
 
 #include "linker_types.h"
+#include "fast_mover.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -568,96 +569,29 @@ inline CommandRunResult ExecuteMklinkSync(LinkType type, const std::string& link
     return result;
 }
 
-inline bool MoveDirectoryWithShell(const std::wstring& sourceDir, const std::wstring& destDir, std::string& outError) {
-    std::error_code ec;
-    const fs::path dstParent = fs::path(destDir).parent_path();
-    const std::wstring dstName = fs::path(destDir).filename().wstring();
-    if (dstName.empty()) {
-        outError = "目标目录名称无效。";
-        return false;
-    }
-    if (!dstParent.empty() && !fs::exists(dstParent, ec)) {
-        if (!fs::create_directories(dstParent, ec)) {
-            outError = "无法创建迁移目标的上层目录。";
-            return false;
-        }
-    }
-
-    const HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    const bool shouldUninit = SUCCEEDED(coHr);
-
-    IFileOperation* fileOp = nullptr;
-    IShellItem* srcItem = nullptr;
-    IShellItem* dstFolderItem = nullptr;
-
-    auto cleanup = [&]() {
-        if (dstFolderItem) dstFolderItem->Release();
-        if (srcItem) srcItem->Release();
-        if (fileOp) fileOp->Release();
-        if (shouldUninit) CoUninitialize();
-    };
-
-    HRESULT hr = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&fileOp));
-    if (FAILED(hr)) {
-        cleanup();
-        outError = "无法初始化 Windows 文件迁移接口 (IFileOperation)。";
-        return false;
-    }
-
-    fileOp->SetOperationFlags(FOF_NOCONFIRMATION | FOF_NOCONFIRMMKDIR | FOFX_NOCOPYHOOKS);
-
-    hr = SHCreateItemFromParsingName(sourceDir.c_str(), nullptr, IID_PPV_ARGS(&srcItem));
-    if (FAILED(hr)) {
-        cleanup();
-        outError = "无法打开源文件夹进行迁移。";
-        return false;
-    }
-
-    const std::wstring parentStr = dstParent.empty() ? destDir : dstParent.wstring();
-    hr = SHCreateItemFromParsingName(parentStr.c_str(), nullptr, IID_PPV_ARGS(&dstFolderItem));
-    if (FAILED(hr)) {
-        cleanup();
-        outError = "无法访问迁移目标父目录。";
-        return false;
-    }
-
-    hr = fileOp->MoveItem(srcItem, dstFolderItem, dstName.c_str(), nullptr);
-    if (SUCCEEDED(hr)) {
-        hr = fileOp->PerformOperations();
-    }
-
-    BOOL aborted = FALSE;
-    fileOp->GetAnyOperationsAborted(&aborted);
-    cleanup();
-
-    if (aborted || FAILED(hr)) {
-        outError = aborted ? "目录迁移已被用户取消或中止。" : "文件夹迁移失败（可能有文件正在被其他程序占用）。";
-        return false;
-    }
-
-    if (PathExistsNoFollow(sourceDir)) {
-        outError = "迁移后原路径仍残留文件或目录，出于安全考虑已中止建链。";
-        return false;
-    }
-    return true;
-}
-
-inline CommandRunResult ExecuteMoveAndLinkSync(LinkType type, const std::string& originalDirRaw, const std::string& movedDestRaw, bool autoCreateParent) {
+inline CommandRunResult ExecuteMoveAndLinkSync(
+    LinkType type,
+    const std::string& originalDirRaw,
+    const std::string& movedDestRaw,
+    bool autoCreateParent,
+    const std::shared_ptr<std::atomic_bool>& cancelFlag = {},
+    const MoveProgressCallback& onProgress = {}) {
     CommandRunResult result;
     const std::string srcClean = CleanPathInput(originalDirRaw);
     const std::string dstClean = CleanPathInput(movedDestRaw);
     result.resolvedLinkPath = srcClean;
     result.resolvedTargetPath = dstClean;
     result.linkTypeCode = std::string(linkTypeHistoryCode(type)) + "+MOVE";
-    result.commandDisplay = "[搬家] " + QuoteForCmd(srcClean) + " -> " + QuoteForCmd(dstClean)
+    result.commandDisplay = "[高速搬家] " + QuoteForCmd(srcClean) + " -> " + QuoteForCmd(dstClean)
         + "  &&  " + BuildMklinkCommand(type, srcClean, dstClean);
 
-    std::string moveError;
-    if (!MoveDirectoryWithShell(Utf8ToWide(srcClean), Utf8ToWide(dstClean), moveError)) {
+    const FastMoveResult moveRes = FastMovePath(
+        Utf8ToWide(srcClean), Utf8ToWide(dstClean), cancelFlag, onProgress);
+    if (!moveRes.success) {
         result.success = false;
         result.exitCode = 1;
-        result.summary = "搬家中止";
-        result.output = moveError;
+        result.summary = moveRes.canceled ? "搬家已取消" : "搬家中止";
+        result.output = moveRes.error;
         return result;
     }
 
@@ -666,7 +600,17 @@ inline CommandRunResult ExecuteMoveAndLinkSync(LinkType type, const std::string&
     linkRes.linkTypeCode = result.linkTypeCode;
     if (linkRes.success) {
         linkRes.summary = "搬家并建链完成";
-        linkRes.output = "1) 源文件夹已安全迁移到:\n   " + dstClean + "\n2) " + linkRes.output;
+        std::ostringstream oss;
+        oss << "1) 数据已通过 " << moveRes.engineNote << " 迁移到:\n   " << dstClean;
+        if (moveRes.totalFiles > 0) {
+            const double totalMB = static_cast<double>(moveRes.totalBytes) / (1024.0 * 1024.0);
+            oss.precision(2);
+            oss << std::fixed << "\n   (文件数: " << moveRes.totalFiles
+                << ", 总大小: " << totalMB << " MB, 耗时: " << moveRes.elapsedSeconds
+                << "s, 均速: " << moveRes.avgSpeedMBps << " MB/s)";
+        }
+        oss << "\n2) " << linkRes.output;
+        linkRes.output = oss.str();
     } else {
         linkRes.summary = "迁移成功但建链失败";
         linkRes.output = "源数据已完整迁移至:\n   " + dstClean + "\n但在原位建立链接时出错:\n   " + linkRes.output;

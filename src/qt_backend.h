@@ -4,6 +4,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -14,6 +15,10 @@
 class QWindow;
 
 namespace fl {
+
+namespace win {
+struct LockCheckReport;
+}
 
 class QtLinkBackend : public QObject {
     Q_OBJECT
@@ -38,6 +43,17 @@ class QtLinkBackend : public QObject {
     Q_PROPERTY(QString commandPreview READ commandPreview NOTIFY validationChanged)
     Q_PROPERTY(QString consoleOutput READ consoleOutput NOTIFY consoleOutputChanged)
     Q_PROPERTY(QString lastCreatedLink READ lastCreatedLink NOTIFY consoleOutputChanged)
+
+    // Pre-Move Lock Check & Fast Move Progress
+    Q_PROPERTY(bool lockChecking READ lockChecking NOTIFY lockStateChanged)
+    Q_PROPERTY(bool lockDialogVisible READ lockDialogVisible NOTIFY lockStateChanged)
+    Q_PROPERTY(QString lockSummary READ lockSummary NOTIFY lockStateChanged)
+    Q_PROPERTY(QVariantList lockingProcesses READ lockingProcesses NOTIFY lockStateChanged)
+    Q_PROPERTY(QStringList lockedFiles READ lockedFiles NOTIFY lockStateChanged)
+    Q_PROPERTY(bool hasTerminableProcesses READ hasTerminableProcesses NOTIFY lockStateChanged)
+    Q_PROPERTY(double moveProgress READ moveProgress NOTIFY moveProgressChanged)
+    Q_PROPERTY(QString moveStatusText READ moveStatusText NOTIFY moveProgressChanged)
+    Q_PROPERTY(bool moveInProgress READ moveInProgress NOTIFY moveProgressChanged)
 
     // Inspect & Scan Page
     Q_PROPERTY(QString inspectQueryPath READ inspectQueryPath WRITE setInspectQueryPath NOTIFY inspectStateChanged)
@@ -81,6 +97,16 @@ public:
     QString commandPreview() const { return commandPreview_; }
     QString consoleOutput() const { return QString::fromStdString(state_.consoleOutput); }
     QString lastCreatedLink() const { return QString::fromStdString(lastCreatedLink_); }
+
+    bool lockChecking() const { return lockChecking_; }
+    bool lockDialogVisible() const { return lockDialogVisible_; }
+    QString lockSummary() const { return lockSummary_; }
+    QVariantList lockingProcesses() const { return lockingProcesses_; }
+    QStringList lockedFiles() const { return lockedFiles_; }
+    bool hasTerminableProcesses() const { return hasTerminableProcesses_; }
+    double moveProgress() const { return moveProgress_; }
+    QString moveStatusText() const { return moveStatusText_; }
+    bool moveInProgress() const { return moveInProgress_; }
 
     QString inspectQueryPath() const { return QString::fromStdString(state_.inspectQueryPath); }
     bool inspectIncludeHardLinks() const { return state_.inspectIncludeHardLinks; }
@@ -147,6 +173,12 @@ public:
     Q_INVOKABLE void confirmAccepted();
     Q_INVOKABLE void confirmCanceled();
 
+    Q_INVOKABLE void recheckLocks();
+    Q_INVOKABLE void terminateSingleProcess(int pid);
+    Q_INVOKABLE void terminateAllLockingProcesses();
+    Q_INVOKABLE void dismissLockDialog();
+    Q_INVOKABLE void cancelMoveAction();
+
 signals:
     void darkModeChanged();
     void activeTabChanged();
@@ -159,6 +191,8 @@ signals:
     void inspectScanningChanged();
     void inspectResultsChanged();
     void historyStateChanged();
+    void lockStateChanged();
+    void moveProgressChanged();
 
     void confirmRequested(const QString& title, const QString& message, const QString& primaryLabel);
     void toastRequested(const QString& title, const QString& message, int tone);
@@ -170,6 +204,9 @@ private:
     void rebuildHistoryModel();
     void applyWindowTitlebarTheme();
     void launchCreateWorker();
+    void startPreMoveLockCheck(bool openConfirmIfClear);
+    void applyLockCheckReport(const win::LockCheckReport& report, bool openConfirmIfClear);
+    void promptMoveConfirm();
 
     QWindow* mainWindow_ = nullptr;
     AppState state_;
@@ -181,6 +218,16 @@ private:
     std::string lastCreatedLink_;
     bool createBusy_ = false;
     bool inspectScanning_ = false;
+    bool lockChecking_ = false;
+    bool lockDialogVisible_ = false;
+    QString lockSummary_;
+    QVariantList lockingProcesses_;
+    QStringList lockedFiles_;
+    bool hasTerminableProcesses_ = false;
+    double moveProgress_ = 0.0;
+    QString moveStatusText_;
+    bool moveInProgress_ = false;
+    std::shared_ptr<std::atomic_bool> moveCancel_;
     std::shared_ptr<std::atomic_bool> scanCancel_;
     std::shared_ptr<std::atomic_bool> alive_ = std::make_shared<std::atomic_bool>(true);
 };

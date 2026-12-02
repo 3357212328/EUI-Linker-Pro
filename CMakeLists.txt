@@ -27,6 +27,7 @@ set(QML_SOURCES
     src/qml/InspectPage.qml
     src/qml/HistoryPage.qml
     src/qml/GuidePage.qml
+    src/qml/LockWarningDialog.qml
 )
 
 foreach(qml_file ${QML_SOURCES})
@@ -38,6 +39,10 @@ qt_add_executable(fluent_linker WIN32
     src/main.cpp
     src/qt_backend.cpp
     src/qt_backend.h
+    src/lock_detector.cpp
+    src/lock_detector.h
+    src/fast_mover.cpp
+    src/fast_mover.h
     src/win_linker.h
     src/linker_types.h
     src/app.rc
@@ -53,6 +58,7 @@ qt_add_qml_module(fluent_linker
 
 target_include_directories(fluent_linker PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/3rd"
 )
 
 target_link_libraries(fluent_linker PRIVATE
@@ -66,6 +72,7 @@ target_link_libraries(fluent_linker PRIVATE
     uuid
     advapi32
     user32
+    rstrtmgr
 )
 
 target_compile_definitions(fluent_linker PRIVATE

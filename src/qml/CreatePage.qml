@@ -572,14 +572,14 @@ FluentScrollView {
                     spacing: 10
 
                     FluentButton {
-                        visible: pageRoot.backend.lastCreatedLink.length > 0
+                        visible: pageRoot.backend.lastCreatedLink.length > 0 && !pageRoot.backend.moveInProgress
                         theme: pageRoot.theme
                         text: "在资源管理器打开"
                         onClicked: pageRoot.backend.revealCreatedLink()
                     }
 
                     FluentButton {
-                        visible: pageRoot.backend.lastCreatedLink.length > 0
+                        visible: pageRoot.backend.lastCreatedLink.length > 0 && !pageRoot.backend.moveInProgress
                         theme: pageRoot.theme
                         text: "立即体检此链接"
                         iconPath: pageRoot.theme.icSearch
@@ -589,17 +589,59 @@ FluentScrollView {
                     Item { Layout.fillWidth: true }
 
                     FluentButton {
+                        visible: pageRoot.backend.moveInProgress
+                        theme: pageRoot.theme
+                        danger: true
+                        text: "取消搬家"
+                        btnHeight: 38
+                        onClicked: pageRoot.backend.cancelMoveAction()
+                    }
+
+                    FluentButton {
                         theme: pageRoot.theme
                         primary: true
-                        busy: pageRoot.backend.createBusy
-                        buttonEnabled: pageRoot.backend.canExecute
+                        busy: pageRoot.backend.createBusy || pageRoot.backend.lockChecking
+                        buttonEnabled: pageRoot.backend.canExecute && !pageRoot.backend.lockChecking
                         minBtnWidth: 158
                         btnHeight: 38
-                        text: pageRoot.backend.createBusy
-                              ? "正在执行..."
-                              : (pageRoot.backend.operationMode === 1 ? "搬家并创建链接" : "立即创建链接")
+                        text: pageRoot.backend.lockChecking
+                              ? "正在检测占用..."
+                              : (pageRoot.backend.createBusy
+                                 ? "正在执行..."
+                                 : (pageRoot.backend.operationMode === 1 ? "搬家并创建链接" : "立即创建链接"))
                         iconPath: pageRoot.theme.icAddLink
                         onClicked: pageRoot.backend.executeCreateAction()
+                    }
+                }
+
+                // Live High-Speed Move Progress Bar
+                Column {
+                    visible: pageRoot.backend.moveInProgress
+                    width: parent.width
+                    spacing: 6
+
+                    Rectangle {
+                        width: parent.width
+                        height: 6
+                        radius: 3
+                        color: pageRoot.theme.bgSubtle
+
+                        Rectangle {
+                            width: Math.max(6, parent.width * pageRoot.backend.moveProgress)
+                            height: parent.height
+                            radius: 3
+                            color: pageRoot.theme.accent
+                            Behavior on width { NumberAnimation { duration: 100; easing.type: Easing.OutQuad } }
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        text: pageRoot.backend.moveStatusText
+                        font.family: "Consolas"
+                        font.pixelSize: 12
+                        color: pageRoot.theme.textSecondary
+                        elide: Text.ElideMiddle
                     }
                 }
             }
